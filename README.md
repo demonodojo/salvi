@@ -15,10 +15,11 @@ soso-pkg instalar salvi      # dentro de soso; queda en /var/paquetes/salvi
 salvi nota.txt
 ```
 
-Para publicar una versión nueva, sube `SALVI_VERSION` en
-`../soso/xtask/src/pkg_pack.rs` y ejecuta en soso `cargo xtask pkg-pack salvi`:
+Para empaquetar a mano, pon la versión en `SALVI_VERSION`
+(`../soso/xtask/src/pkg_pack.rs`) y ejecuta en soso `cargo xtask pkg-pack salvi`:
 compila con `./build.sh soso`, deja el paquete en
-`rootfs/share/paquetes/salvi/<versión>/` y añade su fila a `indice.txt`.
+`rootfs/share/paquetes/salvi/<versión>/` y añade su fila a `indice.txt`. Al
+publicar no hay que tocarlo: la versión sale del tag (ver abajo).
 
 ## Qué hay
 
@@ -62,7 +63,8 @@ compila con `./build.sh soso`, deja el paquete en
 
 ```sh
 python3 tests/run_tests.py ./salvi        # 83 casos en una pty de Linux
-python3 tests/soso_qemu.py               # instala el paquete en soso (QEMU) y prueba 8 casos
+python3 tests/soso_qemu.py               # la misma suite y extras en soso (QEMU)
+python3 tests/soso_qemu.py -k flecha     # sólo los casos cuyo nombre contiene «flecha»
 ```
 
 `soso_qemu.py` monta su propio rootfs en `target/soso-test` con utilidades de
@@ -70,6 +72,11 @@ python3 tests/soso_qemu.py               # instala el paquete en soso (QEMU) y p
 paquete de `../soso/rootfs/share/paquetes/salvi/`; dentro de soso ejecuta
 `soso-pkg instalar salvi --origen /share/paquetes` y luego `salvi`. No
 modifica el árbol de soso.
+
+Corre los 83 casos de `run_tests.py` y añade los que sólo tienen sentido en la
+consola de soso: flechas y teclas especiales (Home/End/Supr), una flecha
+partida en dos lecturas, `+N`, Ctrl-H, UTF-8 con emoji, `:x`, ruta relativa,
+`:w` sobre un buffer nuevo y la reinstalación del paquete.
 
 ## CI y releases
 
@@ -96,7 +103,9 @@ git tag v0.1.0 && git push origin v0.1.0
 ```
 
 `.github/workflows/release.yml` compila salvi, pasa las pruebas, clona
-`../soso`, ejecuta `cargo xtask pkg-pack salvi` y publica una release con
+`../soso`, prepara el SDK de sal del commit que fija `config/sal-source.lock`,
+fija `SALVI_VERSION` en ese checkout al del tag, ejecuta
+`cargo xtask pkg-pack salvi` y publica una release con
 `salvi-<versión>-x86_64-linux.tar.gz` y `salvi-<versión>-soso.tar.gz` (el
 paquete que instala `soso-pkg`, con `paquete.txt` y `paquete.pack`).
 
@@ -109,8 +118,10 @@ Variables de repositorio opcionales (Settings → Variables):
 | `SOSO_REPO` | `<dueño>/soso` | Repositorio de soso, para el paquete |
 | `SOSO_REF` | `main` | Rama de soso con la que empaquetar |
 
-El paquete toma la versión de `SALVI_VERSION` en `soso/xtask/src/pkg_pack.rs`;
-si no coincide con el tag, la release avisa y publica la que haya generado.
+La versión del paquete sale del tag: el workflow reescribe `SALVI_VERSION` en
+el checkout de soso antes de empaquetar y falla si el paquete generado no
+coincide con el tag. `soso` solo necesita su `SALVI_VERSION` para empaquetar
+en local.
 
 ## Código
 

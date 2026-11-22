@@ -20,6 +20,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Fijar la versión del proyecto
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          sed -i "s/^version = \"[^\"]*\"/version = \"$version\"/" Sal.toml
+          grep -qxF "version = \"$version\"" Sal.toml
+
       - name: Resolver la etiqueta de sal
         id: sal-etiqueta
         run: echo "etiqueta=$(./scripts/obtener-sal.sh --etiqueta)" >> "$GITHUB_OUTPUT"
@@ -69,6 +75,13 @@ jobs:
           restore-keys: |
             soso-${{ runner.os }}-${{ env.SOSO_REPO }}-
 
+      - name: Fijar la versión del paquete
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          f="$(dirname "$GITHUB_WORKSPACE")/soso/xtask/src/pkg_pack.rs"
+          sed -i "s/^pub const SALVI_VERSION: &str = \"[^\"]*\";/pub const SALVI_VERSION: \\&str = \"$version\";/" "$f"
+          grep -qxF "pub const SALVI_VERSION: &str = \"$version\";" "$f"
+
       - name: Preparar el SDK de Sal
         run: |
           soso="$(dirname "$GITHUB_WORKSPACE")/soso"
@@ -91,8 +104,8 @@ jobs:
           base="$(dirname "$GITHUB_WORKSPACE")/soso/rootfs/share/paquetes/salvi"
           version=$(ls -1 "$base" | sort -V | tail -n 1)
           if [ "$version" != "${GITHUB_REF_NAME#v}" ]; then
-            echo "::warning::el paquete generado es $version y el tag $GITHUB_REF_NAME:" \
-              "sube SALVI_VERSION en soso/xtask/src/pkg_pack.rs"
+            echo "::error::el paquete generado es $version y el tag $GITHUB_REF_NAME"
+            exit 1
           fi
           mkdir -p dist/soso
           cp "$base/$version/paquete.txt" "$base/$version/paquete.pack" dist/soso/
