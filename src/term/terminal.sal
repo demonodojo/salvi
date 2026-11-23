@@ -11,6 +11,9 @@ import "io/io.sal"
 import "io/pipe.sal"
 import "io/process.sal"
 
+# SYS_TTY_SIZE de soso: devuelve (filas << 32) | columnas de la consola o pty.
+NR_TTY_SIZE = 106
+
 struct Terminal
     linux: Int
     saved: String
@@ -26,7 +29,8 @@ static Terminal.open() -> Terminal ! io, alloc
     t.measure()
     t
 
-# Filas y columnas: `stty size` en Linux; si no, `LINES`/`COLUMNS`; si no, 24x80.
+# Filas y columnas: `stty size` en Linux; en soso, SYS_TTY_SIZE; si no,
+# `LINES`/`COLUMNS`; si no, 24x80.
 method Terminal.measure(&mut self) -> Unit ! io, alloc
     rows = 0
     cols = 0
@@ -36,6 +40,11 @@ method Terminal.measure(&mut self) -> Unit ! io, alloc
         if sp > 0
             rows = parse_uint(&sz.slice(0, sp))
             cols = parse_uint(&sz.slice(sp + 1, sz.len()))
+    else
+        packed = syscall(NR_TTY_SIZE, 0, 0, 0, 0, 0, 0)
+        if packed > 0
+            cols = packed & 4294967295
+            rows = (packed >> 32) & 4294967295
     if rows <= 0
         rows = parse_uint(&getenv(&d"LINES"))
     if cols <= 0

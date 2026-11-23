@@ -42,11 +42,12 @@ publicar no hay que tocarlo: la versión sale del tag (ver abajo).
   con lo que guardó `stty -g`; el tamaño sale de `stty size`. Usa la pantalla
   alternativa del terminal.
 - **soso**: la tty ya entrega los bytes sin eco ni línea, así que no hace
-  falta `stty` (si no se puede lanzar, se asume consola cruda). No hay forma
-  de preguntar el tamaño: se usa `LINES`/`COLUMNS` o 80×24, y se puede cambiar
-  con `:set lines=N columns=N`. La tty de soso convierte Ctrl-D en un `read`
-  de 0 bytes: salvi lo vuelve a tratar como Ctrl-D. Ctrl-C manda SIGINT y
-  soso no tiene manejadores: mata el editor.
+  falta `stty` (si no se puede lanzar, se asume consola cruda). El tamaño se
+  pide con `SYS_TTY_SIZE`, que devuelve el de la consola o de la pty del
+  escritorio; si no responde, se usan `LINES`/`COLUMNS` o 80×24, y se puede
+  cambiar con `:set lines=N columns=N`. La tty de soso convierte Ctrl-D en
+  un `read` de 0 bytes: salvi lo vuelve a tratar como Ctrl-D. Ctrl-C manda
+  SIGINT y soso no tiene manejadores: mata el editor.
 - Una tecla Esc se distingue de una secuencia (flechas…) porque la secuencia
   llega en la misma lectura; en Linux además se espera 25 ms.
 
