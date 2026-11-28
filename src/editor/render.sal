@@ -1,8 +1,158 @@
-# Pintado de una línea de texto en la ventana: desplazamiento horizontal,
-# tabuladores expandidos, controles como `?` y un tramo en vídeo inverso
-# (la selección visual).
+# Pintado del texto en la ventana: líneas partidas en tramos de una fila de
+# pantalla (ajuste de línea), desplazamiento horizontal, tabuladores
+# expandidos, controles como `?` y un tramo en vídeo inverso (la selección
+# visual).
 import "../term/terminal.sal"
 import "../text/utf8.sal"
+
+# Una fila de pantalla dentro de una línea: dónde empieza (byte y columna)
+# cada tramo de `width` columnas.
+struct SegPos
+    byte: Int
+    col: Int
+
+# Filas de pantalla que ocupa `s` con `width` columnas (al menos una).
+fn seg_count(s: &String, width: Int, ts: Int) -> Int
+    if width < 1
+        return 1
+    n = 1
+    col = 0
+    seg0 = 0
+    i = 0
+    while i < s.len()
+        c = s.char(i)
+        cw = 1
+        if c == 9
+            cw = ts - col % ts
+        # Un carácter que no cabe entero empieza el tramo siguiente.
+        if col > seg0 && col + cw - seg0 > width
+            n = n + 1
+            seg0 = col
+        col = col + cw
+        i = next_char(s, i)
+    n
+
+# Fila de pantalla (dentro de la línea) en la que cae el byte `at`.
+fn seg_index(s: &String, at: Int, width: Int, ts: Int) -> Int
+    if width < 1 || at <= 0
+        return 0
+    n = 0
+    col = 0
+    seg0 = 0
+    i = 0
+    while i < s.len()
+        c = s.char(i)
+        cw = 1
+        if c == 9
+            cw = ts - col % ts
+        if col > seg0 && col + cw - seg0 > width
+            n = n + 1
+            seg0 = col
+        if i >= at
+            return n
+        col = col + cw
+        i = next_char(s, i)
+    n
+
+# Dónde empieza el tramo `k` de la línea (byte y columna). Pasado el final,
+# devuelve el byte final.
+fn seg_at(s: &String, k: Int, width: Int, ts: Int) -> SegPos
+    if k <= 0 || width < 1
+        return SegPos(0, 0)
+    n = 0
+    col = 0
+    seg0 = 0
+    i = 0
+    while i < s.len()
+        c = s.char(i)
+        cw = 1
+        if c == 9
+            cw = ts - col % ts
+        if col > seg0 && col + cw - seg0 > width
+            n = n + 1
+            seg0 = col
+            if n == k
+                return SegPos(i, col)
+        col = col + cw
+        i = next_char(s, i)
+    SegPos(s.len(), col)
+
+# Tramo siguiente al que empieza en `a` (columna `col0`); byte -1 si es el
+# último.
+fn next_seg(s: &String, a: Int, col0: Int, width: Int, ts: Int) -> SegPos
+    col = col0
+    i = a
+    while i < s.len()
+        c = s.char(i)
+        cw = 1
+        if c == 9
+            cw = ts - col % ts
+        if col > col0 && col + cw - col0 > width
+            return SegPos(i, col)
+        col = col + cw
+        i = next_char(s, i)
+    SegPos(-1, 0)
+
+# Un tramo de `s` (desde el byte `a`, columna `col0`) con `width` columnas
+# como mucho. Los bytes `hs..he` van en vídeo inverso (`hs >= he`: sin tramo).
+fn render_seg(s: &String, a: Int, col0: Int, width: Int, ts: Int, hs: Int, he: Int) -> String ! alloc
+    out = d""
+    n = s.len()
+    j = a
+    col = col0
+    run = -1
+    inv = 0
+    limit = col0 + width
+    # Un tramo que empieza dentro de la selección ya va en vídeo inverso.
+    if hs < he && hs < a && he > a
+        out = out + csi(&d"7m")
+        inv = 1
+    while j < n && col < limit
+        if hs < he && j == hs && inv == 0
+            if run >= 0
+                out = out + s.slice(run, j)
+                run = -1
+            out = out + csi(&d"7m")
+            inv = 1
+        if inv == 1 && j == he
+            if run >= 0
+                out = out + s.slice(run, j)
+                run = -1
+            out = out + csi(&d"27m")
+            inv = 0
+        c = s.char(j)
+        nx = next_char(s, j)
+        if c == 9 || c < 32 || c == 127
+            if run >= 0
+                out = out + s.slice(run, j)
+                run = -1
+            w = 1
+            if c == 9
+                w = ts - col % ts
+            k = 0
+            while k < w && col + k < limit
+                if c == 9
+                    out = out + " "
+                else
+                    out = out + "?"
+                k = k + 1
+            col = col + w
+        else
+            if run < 0
+                run = j
+            col = col + 1
+        j = nx
+    if run >= 0
+        out = out + s.slice(run, j)
+    # Una selección que llega al final de la línea marca una celda más.
+    if hs < he && he > n && j >= n && col < limit
+        if inv == 0
+            out = out + csi(&d"7m")
+            inv = 1
+        out = out + " "
+    if inv == 1
+        out = out + csi(&d"27m")
+    out
 
 # Parte visible de `s` desde la columna `left`, con `width` columnas como
 # mucho. Los bytes `hs..he` van en vídeo inverso (`hs >= he`: sin tramo).

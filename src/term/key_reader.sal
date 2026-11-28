@@ -1,9 +1,9 @@
 # Lee bytes de stdin y los convierte en teclas (`keys.sal`).
 #
 # Una secuencia de escape llega casi siempre en la misma lectura que su ESC:
-# un ESC que termina la lectura es la tecla Esc. En Linux, si no hay más
-# bytes, se espera 25 ms con `read_timeout` por si el resto está en camino;
-# en soso `read_timeout` sobre la tty bloquearía, así que no se espera.
+# un ESC que termina la lectura es la tecla Esc. Si no hay más bytes, se
+# espera 25 ms con `read_timeout` por si el resto está en camino (Linux y
+# soso; en soso el plazo de la tty devuelve EAGAIN al vencer).
 #
 # En soso Ctrl-D no llega como byte: la tty lo convierte en un `read` de 0
 # bytes. Aquí ese 0 vuelve a ser Ctrl-D (4). Muchos ceros seguidos son un
@@ -39,18 +39,24 @@ method KeyReader.byte(&mut self) -> Int ! io
             return 4
     return -1
 
-# ¿Hay un byte listo sin bloquear? (en Linux, espera hasta `ms`).
+# ¿Hay un byte listo? Espera hasta `ms` si no lo hay.
 method KeyReader.ready(&mut self, ms: Int) -> Int ! io
     if self.pos < self.len
         return 1
-    if self.linux == 0
-        return 0
     n = Fd.new(0).read_timeout(self.buf.ptr(), 256, ms)
     if n > 0
         self.len = n
         self.pos = 0
         return 1
     0
+
+# Como `key`, pero espera como mucho `ms`; sin byte devuelve K_NONE. Sirve
+# para mirar de vez en cuando el tamaño de la terminal entre teclas.
+method KeyReader.key_timeout(&mut self, ms: Int) -> Int ! io
+    if self.pos >= self.len
+        if self.ready(ms) == 0
+            return K_NONE
+    self.key()
 
 method KeyReader.unread(&mut self) -> Unit
     if self.pos > 0

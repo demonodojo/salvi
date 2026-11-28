@@ -56,6 +56,23 @@ method Terminal.measure(&mut self) -> Unit ! io, alloc
     self.rows = rows
     self.cols = cols
 
+# Vuelve a leer el tamaño sin tocar `stty`. En soso es una syscall barata; en
+# Linux un programa Sal no puede capturar SIGWINCH, así que no se consulta.
+# Devuelve 1 si cambió (y hay que repintar).
+method Terminal.refresh(&mut self) -> Int ! io, alloc
+    if self.linux == 1
+        0
+    else
+        r0 = self.rows
+        c0 = self.cols
+        self.measure()
+        if self.rows != r0
+            1
+        elsif self.cols != c0
+            1
+        else
+            0
+
 method Terminal.enter(&self) -> Unit ! io, alloc
     if self.linux == 1
         stty_run(&d"raw", &d"-echo")

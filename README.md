@@ -33,8 +33,9 @@ publicar no hay que tocarlo: la versión sale del tag (ver abajo).
 | Desplazamiento | `Ctrl-F Ctrl-B Ctrl-D Ctrl-U Ctrl-E Ctrl-Y`, RePág/AvPág |
 | Búsqueda | `/` `?` `n` `N` `*` `#` (texto literal; `*` y `#` por palabra entera) |
 | `:` | `w [f]`, `q[!]`, `wq`, `x`, `ZZ`, `ZQ`, `e[!] [f]`, `r f`, `N`, `$`, rangos `N,M` `%` `.`, `s/pat/rep/[g]`, `d`, `y`, `j`, `set`, `help` |
-| `:set` | `nu`/`nonu`, `ts=N`, `sw=N`, `et`/`noet`, `ai`/`noai`, `lines=N`, `columns=N` |
+| `:set` | `nu`/`nonu`, `ts=N`, `sw=N`, `et`/`noet`, `ai`/`noai`, `wrap`/`nowrap`, `lines=N`, `columns=N` |
 | Texto | UTF-8 (el cursor salta caracteres completos), tabuladores, deshacer ilimitado |
+| Líneas largas | se ajustan a la pantalla, como en vi; `:set nowrap` vuelve al desplazamiento horizontal |
 
 ## Cómo funciona en cada sistema
 
@@ -54,7 +55,6 @@ publicar no hay que tocarlo: la versión sale del tag (ver abajo).
 ## Límites conocidos
 
 - Búsqueda y `:s` sin expresiones regulares (soso no tiene `regcomp`).
-- Sin ajuste de línea: las líneas largas se desplazan en horizontal.
 - Un solo buffer y un solo registro sin nombre; sin marcas, macros ni `:!`.
 - La cuenta no repite inserciones (`3ia<Esc>` inserta una `a`).
 - Caracteres anchos (CJK, emoji) cuentan como una columna.
@@ -100,7 +100,7 @@ respaldo para recompilar solo lo necesario.
 Para publicar una versión, sube un tag `v*`:
 
 ```sh
-git tag v0.1.0 && git push origin v0.1.0
+git tag v0.2.0 && git push origin v0.2.0
 ```
 
 `.github/workflows/release.yml` compila salvi, pasa las pruebas, clona

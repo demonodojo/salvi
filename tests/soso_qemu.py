@@ -7,7 +7,11 @@ con salvi. Dentro de soso instala salvi con `soso-pkg instalar salvi --origen`
 (no va en /bin: sosh lo encuentra por /var/paquetes/comandos) y edita
 ficheros tecleando por la consola serie.
 
-    python3 tests/soso_qemu.py [directorio-del-paquete]
+    python3 tests/soso_qemu.py [directorio-del-paquete] [-k filtro]
+
+Los casos son los mismos de `run_tests.py` (la suite de Linux) más unos
+cuantos que sólo tienen sentido en la consola de soso: flechas y teclas
+especiales, `+N`, Ctrl-H, UTF-8 con emoji y reinstalación del paquete.
 
 El paquete por defecto es ../soso/rootfs/share/paquetes/salvi/<versión más
 reciente> (`cargo xtask pkg-pack salvi`). Necesita en ../soso:
@@ -23,23 +27,77 @@ import subprocess
 import sys
 import time
 
+from run_tests import CASES as CASOS_LINUX
+
 HERE = pathlib.Path(__file__).resolve().parents[1]
 SOSO = pathlib.Path(os.environ.get("SOSO_DIR", HERE.parent / "soso"))
 OUT = HERE / "target/soso-test"
 ROOT = OUT / "rootfs"
 ESC = "\x1b"
 
-# (nombre, texto inicial, teclas, texto esperado)
-CASES = [
-    ("insertar y guardar", "", "ihola soso" + ESC + ":wq\r", "hola soso\n"),
-    ("borrar palabra y deshacer", "uno dos tres\n", "dwdwu:wq\r", "dos tres\n"),
-    ("líneas y pegar", "1\n2\n3\n", "ddp:wq\r", "2\n1\n3\n"),
-    ("sustituir", "a a a\n", ":%s/a/bé/g\r:wq\r", "bé bé bé\n"),
-    ("buscar y utf8", "año\nniño\n", "/ñ\rnx:wq\r", "año\nnio\n"),
-    ("ctrl-d (VEOF de soso)", "1\n2\n", "\x04x:wq\r", "1\n\n"),
-    ("visual multilínea", "abc\ndef\n", "vjd:wq\r", "ef\n"),
-    ("fichero nuevo", None, "inuevo" + ESC + ":wq\r", "nuevo\n"),
+# Además de la suite de Linux, lo que sólo se puede probar en soso:
+# (nombre, texto inicial, teclas, texto esperado, opciones)
+CASOS_SOSO = [
+    ("flechas con home/end/supr", "abc\ndef\n", "\x1b[Fx\x1b[Hx\x1b[B\x1b[3~:wq\r", "b\nef\n", {}),
+    ("supr", "abc\n", "\x1b[3~:wq\r", "bc\n", {}),
+    ("+N abre en la línea N", "1\n2\n3\n4\n5\n", "x:wq\r", "1\n2\n\n4\n5\n", {"argv": "+3"}),
+    ("utf8 emoji x", "a\U0001f600b\n", "lx:wq\r", "ab\n", {}),
+    ("ctrl-h borra", "", "iab\x08c" + ESC + ":wq\r", "ac\n", {}),
+    ("salir con :x", "a\n", "x:x\r", "\n", {}),
+    ("ruta relativa", "uno\ndos\n", "x:wq\r", "no\ndos\n", {"dir": "/pruebas", "fichero": "relativo.txt"}),
+    ("guardar buffer nuevo con :w", None, "inuevo" + ESC + ":w {path}\r:q\r", "nuevo\n", {"sin_fichero": True}),
+    # Si la secuencia de flecha llega partida (ESC en una lectura y «[B» en
+    # la siguiente, dentro de los 25 ms de margen), salvi no debe tomarla por
+    # un Esc seguido de teclas.
+    ("flecha partida en dos lecturas", "uno\ndos\n", "\x1b[Bx:wq\r", "uno\nos\n", {"separar_esc": True}),
 ]
+
+
+def casos():
+    """La suite de Linux (4-tuplas) y los extras, todos con opciones."""
+    todos = [(n, t, k, w, {}) for n, t, k, w in CASOS_LINUX]
+    nombres = {n for n, _, _, _, _ in todos}
+    for caso in CASOS_SOSO:
+        if caso[0] not in nombres:
+            todos.append(caso)
+    return todos
+
+
+def teclas_en_trozos(keys):
+    """Trocea las teclas dejando entera cada secuencia CSI/SS3.
+
+    Un ESC suelto va solo (si no, se confundiría con una secuencia); las
+    flechas y demás van en un solo write, como llegan de una terminal real.
+    """
+    trozos = []
+    i = 0
+    while i < len(keys):
+        if keys[i] == ESC and i + 1 < len(keys) and keys[i + 1] in "[O":
+            j = i + 2
+            if keys[i + 1] == "[":
+                while j < len(keys) and not ("@" <= keys[j] <= "~"):
+                    j += 1
+                j = min(j + 1, len(keys))
+            else:
+                j = min(j + 1, len(keys))
+            trozos.append(keys[i:j])
+            i = j
+        else:
+            trozos.append(keys[i])
+            i += 1
+    return trozos
+
+
+def teclas_partidas(keys):
+    """Parte sólo el ESC inicial de su secuencia; el resto va en un write.
+
+    Así se simula el corte real (ESC en una lectura y «[B» en la siguiente)
+    sin separar además «[» de «B», que llegaría fuera del margen de 25 ms.
+    """
+    trozos = teclas_en_trozos(keys)
+    if trozos and trozos[0].startswith(ESC) and len(trozos[0]) > 1:
+        trozos = [ESC, trozos[0][1:]] + trozos[1:]
+    return trozos
 
 
 def paquete_por_defecto():
@@ -49,7 +107,8 @@ def paquete_por_defecto():
     return versiones[-1]
 
 
-def preparar(paquete):
+def preparar(paquete, lista):
+    """`lista` son pares (índice original, caso)."""
     if ROOT.exists():
         shutil.rmtree(ROOT)
     for d in ["bin", "etc", "tmp", "var/paquetes", "pruebas"]:
@@ -70,17 +129,26 @@ def preparar(paquete):
     if not filas:
         raise SystemExit(f"indice.txt no lista salvi {paquete.name}; ejecuta cargo xtask pkg-pack salvi")
     (repo / "indice.txt").write_text("SOSOPKG indice v1\n" + filas[0] + "\n")
-    for i, (_, text, _, _) in enumerate(CASES):
+    for i, (_, text, _, _, opts) in lista:
         if text is not None:
-            (ROOT / "pruebas" / f"c{i}.txt").write_bytes(text.encode())
+            nombre = opts.get("fichero", f"c{i}.txt")
+            (ROOT / "pruebas" / nombre).write_bytes(text.encode())
+    (ROOT / "pruebas/otro.txt").write_text("leido\n")
     subprocess.run([str(SOSO / "target/release/mkfs-soso"), str(ROOT), str(OUT / "data.img"), "256"],
                    check=True, stdout=subprocess.DEVNULL)
 
 
 def main():
-    paquete = pathlib.Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else paquete_por_defecto()
+    args = sys.argv[1:]
+    filt = None
+    if "-k" in args:
+        i = args.index("-k")
+        filt = args[i + 1]
+        del args[i:i + 2]
+    paquete = pathlib.Path(args[0]).resolve() if args else paquete_por_defecto()
+    lista = [(i, c) for i, c in enumerate(casos()) if not filt or filt in c[0]]
     OUT.mkdir(parents=True, exist_ok=True)
-    preparar(paquete)
+    preparar(paquete, lista)
     shutil.copy2(SOSO / "target/soso-uefi.img", OUT / "boot.img")
     shutil.copy2("/usr/share/OVMF/OVMF_VARS_4M.fd", OUT / "vars.fd")
     kvm = os.access("/dev/kvm", os.R_OK | os.W_OK)
@@ -123,7 +191,35 @@ def main():
         proc.stdin.write(s.encode())
         proc.stdin.flush()
 
+    def teclear(keys, separar_esc=False):
+        trozos = teclas_partidas(keys) if separar_esc else teclas_en_trozos(keys)
+        for trozo in trozos:
+            escribir(trozo)
+            # Un ESC solo necesita margen para no pegarse al byte siguiente.
+            # Al forzar el corte se usa menos de los 25 ms que salvi espera.
+            if trozo == ESC:
+                if separar_esc:
+                    # `leer` puede bloquear hasta 50 ms en el select; aquí hace
+                    # falta un corte corto de verdad, dentro de los 25 ms.
+                    time.sleep(0.005)
+                else:
+                    leer(0.08)
+            else:
+                leer(0.02)
+
+    def recuperar():
+        """Mata salvi con Ctrl-C y espera el prompt otra vez."""
+        escribir("\x03")
+        leer(0.3)
+        escribir("\r")
+        try:
+            esperar(rb"\$ ", 10)
+            return True
+        except RuntimeError:
+            return False
+
     fallos = 0
+    total_casos = 0
     try:
         esperar(rb"\$ ", 180)
         escribir("soso-pkg instalar salvi --origen /share/paquetes\n")
@@ -132,27 +228,72 @@ def main():
         print(re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", out).replace("\r", "").strip(), flush=True)
         if (ROOT / "bin/salvi").exists():
             raise SystemExit("salvi no debería estar en /bin del rootfs de prueba")
-        for i, (name, text, keys, want) in enumerate(CASES):
+        for i, (name, _, keys, want, opts) in lista:
+            total_casos += 1
             path = f"/pruebas/c{i}.txt"
-            escribir(f"salvi {path}\n")
-            esperar(rb"\x1b\[\?25h", 30)  # primer pintado
+            if "fichero" in opts:
+                path = f"{opts['dir']}/{opts['fichero']}"
+            argv = opts.get("argv", "")
+            nombre_fichero = path.rsplit("/", 1)[-1]
+            if opts.get("sin_fichero"):
+                comando = f"salvi {argv}" if argv else "salvi"
+            else:
+                fichero = nombre_fichero if opts.get("dir") else path
+                comando = f"salvi {argv} {fichero}" if argv else f"salvi {fichero}"
+            keys = keys.replace("{other}", "/pruebas/otro.txt").replace("{path}", path)
+            try:
+                if opts.get("dir"):
+                    escribir(f"cd {opts['dir']}\n")
+                escribir(comando + "\n")
+                esperar(rb"\x1b\[\?25h", 30)  # primer pintado
+                leer(0.3)
+                teclear(keys, opts.get("separar_esc", False))
+                if opts.get("dir"):
+                    escribir("cd /\n")
+                marca = f"FIN_{i}"
+                escribir(f"cat {path}\n")
+                escribir(f"echo {marca}\n")
+                out = esperar(rf"\n{marca}\r?\n".encode(), 30)
+                out = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", out).replace("\r", "")
+                # Lo que hay entre el eco de `cat …` y el siguiente indicador `$ `.
+                got = out.split(f"cat {path}\n", 1)[-1].split("$ echo", 1)[0]
+                ok = got == want
+                if not ok:
+                    fallos += 1
+                    print(f"FALLO {name}: esperado {want!r}, obtenido {got!r}", flush=True)
+                else:
+                    print(f"ok    {name}", flush=True)
+            except Exception as e:  # noqa: BLE001 - se informa y se sigue con el resto
+                fallos += 1
+                print(f"FALLO {name}: {e}", flush=True)
+                if not recuperar():
+                    print("no pude recuperar la consola; paro el resto", flush=True)
+                    break
+        # El paquete se puede reinstalar y el binario sigue funcionando.
+        total_casos += 1
+        escritura = "x"
+        escribir("soso-pkg instalar salvi --origen /share/paquetes --forzar\n")
+        escribir("echo FIN_REINSTALAR\n")
+        try:
+            esperar(rb"\nFIN_REINSTALAR\r?\n", 60)
+            escribir("salvi /pruebas/otro.txt\n")
+            esperar(rb"\x1b\[\?25h", 30)
             leer(0.3)
-            # Un ESC suelto va solo: en soso no hay plazo para separarlo.
-            for ch in keys:
-                escribir(ch)
-                leer(0.08 if ch == ESC else 0.02)
-            marca = f"FIN_{i}"
-            escribir(f"cat {path}\n")
-            escribir(f"echo {marca}\n")
-            out = esperar(rf"\n{marca}\r?\n".encode(), 30)
+            teclear(escritura + ":wq\r")
+            escribir("cat /pruebas/otro.txt\n")
+            escribir("echo FIN_REINSTALADO\n")
+            out = esperar(rb"\nFIN_REINSTALADO\r?\n", 30)
             out = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", out).replace("\r", "")
-            # Lo que hay entre el eco de `cat …` y el siguiente indicador `$ `.
-            got = out.split(f"cat {path}\n", 1)[-1].split("$ echo", 1)[0]
-            ok = got == want
-            fallos += 0 if ok else 1
-            print(f"{'ok   ' if ok else 'FALLO'} {name}" + ("" if ok else f": esperado {want!r}, obtenido {got!r}"),
-                  flush=True)
-        print(f"\n{len(CASES) - fallos}/{len(CASES)} correctos en soso")
+            got = out.split("cat /pruebas/otro.txt\n", 1)[-1].split("$ echo", 1)[0]
+            if got != "eido\n":
+                fallos += 1
+                print(f"FALLO reinstalar el paquete: esperado 'eido\\n', obtenido {got!r}", flush=True)
+            else:
+                print("ok    reinstalar el paquete", flush=True)
+        except Exception as e:  # noqa: BLE001
+            fallos += 1
+            print(f"FALLO reinstalar el paquete: {e}", flush=True)
+        print(f"\n{total_casos - fallos}/{total_casos} correctos en soso", flush=True)
     finally:
         proc.terminate()
         try:

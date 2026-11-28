@@ -36,6 +36,9 @@ struct Editor
     want: Int
     top: Int
     left: Int
+    # Ajuste de línea: `topseg` es el tramo de `top` que se ve arriba.
+    wrap: Int
+    topseg: Int
     mode: Int
     msg: String
     cmd: String
@@ -78,7 +81,7 @@ static Editor.open(path: &String) -> Editor ! io, alloc
     buf = Buffer.empty(d"")
     if path.len() > 0
         buf = load_file(path)
-    Editor(buf, term, keys, 0, 0, 0, 0, 0, M_NORMAL, d"", d"", 58, 0, 0, 0, 0,
+    Editor(buf, term, keys, 0, 0, 0, 0, 0, 1, 0, M_NORMAL, d"", d"", 58, 0, 0, 0, 0,
            d"", 0, List.new[String](), List.new[Int](), List.new[String](), List.new[Int](),
            0, 0, d"", 0, 0, 0, d"", 0, 0, 0, 8, 8, 0, 1, 0,
            List.new[Int](), List.new[Int](), List.new[Int](), 0, 0, 0)
@@ -94,12 +97,17 @@ method Editor.run(&mut self, start_line: Int) -> Unit ! io, alloc
     self.msg = self.file_info()
     self.render()
     while self.quit == 0
-        k = self.next_key()
+        # Espera con plazo: entre teclas se mira si la ventana del terminal ha
+        # cambiado de tamaño (el WM mueve el borde) y se repinta.
+        k = self.next_key_espera(100)
         if k == K_EOF
             break
-        self.handle(k)
-        if self.feed_pos >= self.feed.len()
-            self.render()
+        if k == K_NONE
+            _rz = self.check_resize()
+        else
+            self.handle(k)
+            if self.feed_pos >= self.feed.len()
+                self.render()
     self.term.leave()
 
 method Editor.next_key(&mut self) -> Int ! io, alloc
@@ -113,6 +121,24 @@ method Editor.next_key(&mut self) -> Int ! io, alloc
         self.feed_pos = 0
     self.from_feed = 0
     self.keys.key()
+
+method Editor.next_key_espera(&mut self, ms: Int) -> Int ! io, alloc
+    if self.feed_pos < self.feed.len()
+        return self.next_key()
+    if self.feed.len() > 0
+        self.feed = List.new[Int]()
+        self.feed_pos = 0
+    self.from_feed = 0
+    self.keys.key_timeout(ms)
+
+# Si cambió el tamaño de la terminal, recoloca y repinta (como Ctrl-L, pero
+# solo cuando hace falta).
+method Editor.check_resize(&mut self) -> Int ! io, alloc
+    if self.term.refresh() != 0
+        self.clamp()
+        self.term.write(&csi(&d"2J"))
+        self.render()
+    0
 
 method Editor.idle(&self) -> Int
     if self.mode == M_NORMAL && self.count == 0 && self.op == 0 && self.pending == 0
@@ -156,6 +182,23 @@ method Editor.text_h(&self) -> Int
 
 method Editor.last_row(&self) -> Int
     self.buf.count() - 1
+
+# Columnas que ocupa la numeración de líneas (0 si está apagada).
+method Editor.num_width(&self) -> Int
+    if self.number == 0
+        return 0
+    n = digits(self.buf.count())
+    if n < 3
+        n = 3
+    n + 1
+
+# Columnas de texto que caben a la derecha de la numeración.
+method Editor.text_w(&self) -> Int
+    w = self.term.cols - self.num_width()
+    if w < 1
+        1
+    else
+        w
 
 method Editor.cnt(&self) -> Int
     if self.count > 0
@@ -389,6 +432,14 @@ method Editor.motion(&self, k: Int, n: Int, raw: Int) -> Motion ! alloc
         return self.find_motion(kind, &self.find_ch, n)
     if k == 72 || k == 76 || k == 77
         h = self.text_h()
+        if self.wrap == 1
+            w = self.text_w()
+            t = self.row_at_display(n - 1, w)
+            if k == 76
+                t = self.row_at_display(h - n, w)
+            elsif k == 77
+                t = self.row_at_display((h - 1) / 2, w)
+            return Motion.at(t, first_non_blank(self.buf.line(t))).lines()
         bottom = self.top + h - 1
         if bottom > last
             bottom = last
@@ -660,6 +711,9 @@ method Editor.scroll_page(&mut self, n: Int) -> Unit
     step = h - 2
     if step < 1
         step = 1
+    if self.wrap == 1
+        self.scroll_display(n * step)
+        return
     self.top = self.top + n * step
     if self.top > self.last_row()
         self.top = self.last_row()
@@ -676,6 +730,9 @@ method Editor.scroll_half(&mut self, dir: Int) -> Unit
     half = self.text_h() / 2
     if half < 1
         half = 1
+    if self.wrap == 1
+        self.scroll_display(dir * half)
+        return
     self.top = self.top + dir * half
     if self.top > self.last_row()
         self.top = self.last_row()
@@ -686,6 +743,15 @@ method Editor.scroll_half(&mut self, dir: Int) -> Unit
     self.update_want()
 
 method Editor.scroll_line(&mut self, n: Int) -> Unit
+    if self.wrap == 1
+        w = self.text_w()
+        self.move_anchor(n)
+        d = self.display_pos(w)
+        if d < 0
+            self.goto_display(0, w)
+        elsif d >= self.text_h()
+            self.goto_display(self.text_h() - 1, w)
+        return
     self.top = self.top + n
     if self.top > self.last_row()
         self.top = self.last_row()
@@ -1526,7 +1592,7 @@ method Editor.ex(&mut self, line: &String) -> Unit ! io, alloc
             self.msg = "E492: No es una orden del editor: " + s
 
 method Editor.help(&mut self) -> Unit ! alloc
-    self.msg = d":w [f] :q[!] :wq :x :e[!] f :r f :N :[r]s/a/b/g :[r]d :set nu ts= sw= et ai — i a o O v V R u ^R . / ? n * p"
+    self.msg = d":w [f] :q[!] :wq :x :e[!] f :r f :N :[r]s/a/b/g :[r]d :set nu ts= sw= et ai wrap — i a o O v V R u ^R . / ? n * p"
 
 method Editor.write_file(&mut self, arg: &String) -> Int ! io, alloc
     path = arg.clone()
@@ -1572,6 +1638,7 @@ method Editor.edit_file(&mut self, arg: &String, bang: Int) -> Unit ! io, alloc
     self.row = 0
     self.col = 0
     self.top = 0
+    self.topseg = 0
     self.left = 0
     self.want = 0
     self.undo = List.new[String]()
@@ -1644,6 +1711,10 @@ method Editor.set_options(&mut self, arg: &String) -> Unit ! io, alloc
             self.msg = self.msg + " expandtab"
         if self.ai == 1
             self.msg = self.msg + " autoindent"
+        if self.wrap == 1
+            self.msg = self.msg + " wrap"
+        else
+            self.msg = self.msg + " nowrap"
         return
     i = 0
     while i < arg.len()
@@ -1704,12 +1775,22 @@ method Editor.set_option(&mut self, w: &String) -> Unit ! io, alloc
             self.ai = 0
         "noautoindent" =>
             self.ai = 0
+        "wrap" =>
+            self.wrap = 1
+            self.left = 0
+        "nowrap" =>
+            self.wrap = 0
+            self.topseg = 0
+            self.left = 0
         _ =>
             self.msg = "E518: Opción desconocida: " + w
 
 # ---------------------------------------------------------------- pantalla
 
 method Editor.scroll_into_view(&mut self, h: Int, w: Int) -> Unit
+    if self.wrap == 1
+        self.scroll_into_view_wrap(h, w)
+        return
     if self.row < self.top
         self.top = self.row
     if self.row >= self.top + h
@@ -1720,19 +1801,132 @@ method Editor.scroll_into_view(&mut self, h: Int, w: Int) -> Unit
     if dc >= self.left + w
         self.left = dc - w + 1
 
+# Filas de pantalla entre la primera fila visible y el cursor (negativo si el
+# cursor está por encima).
+method Editor.display_pos(&self, w: Int) -> Int
+    if self.row < self.top
+        return -1
+    s = self.buf.line(self.row)
+    if self.row == self.top
+        return seg_index(s, self.col, w, self.ts) - self.topseg
+    d = seg_count(self.buf.line(self.top), w, self.ts) - self.topseg
+    r = self.top + 1
+    while r < self.row
+        d = d + seg_count(self.buf.line(r), w, self.ts)
+        r = r + 1
+    d + seg_index(s, self.col, w, self.ts)
+
+# Fila del buffer que ocupa la fila de pantalla `d` (contada desde arriba).
+method Editor.row_at_display(&self, d: Int, w: Int) -> Int
+    r = self.top
+    seg = self.topseg
+    d0 = d
+    if d0 < 0
+        d0 = 0
+    while r < self.last_row()
+        n = seg_count(self.buf.line(r), w, self.ts) - seg
+        if d0 < n
+            return r
+        d0 = d0 - n
+        r = r + 1
+        seg = 0
+    r
+
+# Mueve la primera fila visible `d` filas de pantalla (Ctrl-E/Y, Ctrl-D/U…).
+method Editor.move_anchor(&mut self, d: Int) -> Unit
+    w = self.text_w()
+    i = 0
+    while i < d
+        n = seg_count(self.buf.line(self.top), w, self.ts)
+        if self.topseg + 1 < n
+            self.topseg = self.topseg + 1
+        elsif self.top < self.last_row()
+            self.top = self.top + 1
+            self.topseg = 0
+        else
+            i = d
+        i = i + 1
+    i = 0
+    while i < 0 - d
+        if self.topseg > 0
+            self.topseg = self.topseg - 1
+        elsif self.top > 0
+            self.top = self.top - 1
+            self.topseg = seg_count(self.buf.line(self.top), w, self.ts) - 1
+        else
+            i = 0 - d
+        i = i + 1
+
+# Lleva el cursor a la fila de pantalla `d` contada desde arriba.
+method Editor.goto_display(&mut self, d: Int, w: Int) -> Unit
+    h = self.text_h()
+    d0 = d
+    if d0 >= h
+        d0 = h - 1
+    if d0 < 0
+        d0 = 0
+    self.row = self.row_at_display(d0, w)
+    if self.row == self.top && self.topseg > 0
+        self.col = seg_at(self.buf.line(self.row), self.topseg, w, self.ts).byte
+    else
+        self.col = first_non_blank(self.buf.line(self.row))
+    self.clamp()
+    self.update_want()
+
+# Desplaza la vista `d` filas de pantalla y lleva el cursor a la primera (o la
+# última) de ellas, como Ctrl-F/B y Ctrl-D/U.
+method Editor.scroll_display(&mut self, d: Int) -> Unit
+    w = self.text_w()
+    self.move_anchor(d)
+    if d >= 0
+        self.goto_display(0, w)
+    else
+        self.goto_display(self.text_h() - 1, w)
+
+method Editor.scroll_into_view_wrap(&mut self, h: Int, w: Int) -> Unit
+    self.left = 0
+    if self.top > self.last_row()
+        self.top = self.last_row()
+        self.topseg = 0
+    n = seg_count(self.buf.line(self.top), w, self.ts)
+    if self.topseg >= n
+        self.topseg = n - 1
+    if self.row < self.top
+        self.top = self.row
+        self.topseg = seg_index(self.buf.line(self.row), self.col, w, self.ts)
+        return
+    # Salto grande (G, gg, búsqueda): se ancla en la propia línea.
+    if self.row - self.top > h
+        self.top = self.row
+        self.topseg = 0
+    d = self.display_pos(w)
+    while d < 0
+        if self.topseg > 0
+            self.topseg = self.topseg - 1
+        elsif self.top > 0
+            self.top = self.top - 1
+            self.topseg = seg_count(self.buf.line(self.top), w, self.ts) - 1
+        else
+            self.topseg = 0
+            d = 0
+        d = d + 1
+    while d >= h
+        n = seg_count(self.buf.line(self.top), w, self.ts)
+        if self.topseg + 1 < n
+            self.topseg = self.topseg + 1
+        elsif self.top < self.last_row()
+            self.top = self.top + 1
+            self.topseg = 0
+        else
+            break
+        d = d - 1
+
 method Editor.render(&mut self) -> Unit ! io, alloc
     h = self.text_h()
     total = self.buf.count()
     cols = self.term.cols
-    numw = 0
-    if self.number == 1
-        numw = digits(total)
-        if numw < 3
-            numw = 3
-        numw = numw + 1
-    w = cols - numw
-    if w < 1
-        w = 1
+    numw = self.num_width()
+    w = self.text_w()
     self.scroll_into_view(h, w)
     vis = 0
     b = Motion.at(0, 0)
@@ -1740,12 +1934,22 @@ method Editor.render(&mut self) -> Unit ! io, alloc
         vis = 1
         b = self.visual_bounds()
     out = csi(&"?25l") + csi(&d"H")
+    cy = 1
+    cx = 1
     y = 0
-    while y < h
-        r = self.top + y
+    r = self.top
+    seg = self.topseg
+    a = 0
+    col0 = 0
+    if self.wrap == 1
         if r < total
-            if numw > 0
-                out = out + csi(&"33m") + pad_left(&(r + 1).to_str(), numw - 1) + " " + csi(&d"0m")
+            p = seg_at(self.buf.line(r), seg, w, self.ts)
+            a = p.byte
+            col0 = p.col
+    while y < h
+        if r >= total
+            out = out + csi(&"34m") + "~" + csi(&d"0m") + csi(&"K") + "\r\n"
+        else
             s = self.buf.line(r)
             hs = 0
             he = 0
@@ -1758,15 +1962,39 @@ method Editor.render(&mut self) -> Unit ! io, alloc
                         he = next_char(s, b.inclusive)
                         if he <= hs
                             he = hs + 1
-            out = out + render_line(s, self.left, w, self.ts, hs, he)
-        else
-            out = out + csi(&"34m") + "~" + csi(&d"0m")
-        out = out + csi(&"K") + "\r\n"
+            if numw > 0
+                if seg == 0
+                    out = out + csi(&"33m") + pad_left(&(r + 1).to_str(), numw - 1) + " " + csi(&d"0m")
+                else
+                    out = out + spaces(numw)
+            if self.wrap == 0
+                out = out + render_line(s, self.left, w, self.ts, hs, he)
+                r = r + 1
+            else
+                out = out + render_seg(s, a, col0, w, self.ts, hs, he)
+                nx = next_seg(s, a, col0, w, self.ts)
+                if r == self.row
+                    if self.col >= a && (nx.byte < 0 || self.col < nx.byte)
+                        cy = y + 1
+                        cx = numw + display_col(s, self.col, self.ts) - col0 + 1
+                if nx.byte < 0
+                    r = r + 1
+                    seg = 0
+                    a = 0
+                    col0 = 0
+                else
+                    seg = seg + 1
+                    a = nx.byte
+                    col0 = nx.col
+            out = out + csi(&"K") + "\r\n"
         y = y + 1
     out = out + csi(&"7m") + self.status_line(cols) + csi(&"27m") + csi(&"K") + "\r\n"
     out = out + fit(&self.bottom_line(), cols - 1) + csi(&d"K")
-    cy = self.row - self.top + 1
-    cx = numw + display_col(self.buf.line(self.row), self.col, self.ts) - self.left + 1
+    if self.wrap == 0
+        cy = self.row - self.top + 1
+        cx = numw + display_col(self.buf.line(self.row), self.col, self.ts) - self.left + 1
+    if cx > cols
+        cx = cols
     if self.mode == M_CMD
         cy = h + 2
         cx = 2 + display_col(&self.cmd, self.cmd.len(), 8)
