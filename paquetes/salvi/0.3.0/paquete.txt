@@ -1,0 +1,5 @@
+SOSOPKG v1
+nombre=salvi
+version=0.3.0
+abi=1
+f ca495789a2bb26b041a8bf9521609b3e032065f42021e97bf8bff5a29d77c2c8 263592 bin/salvi
