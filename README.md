@@ -15,11 +15,18 @@ soso-pkg instalar salvi      # dentro de soso; queda en /var/paquetes/salvi
 salvi nota.txt
 ```
 
+El paquete se publica en el catálogo de este repositorio, [`paquetes/`](paquetes/),
+que `soso-pkg` consulta por defecto
+(`https://raw.githubusercontent.com/demonodojo/salvi/main/paquetes`). Al empujar
+un tag `vX.Y.Z`, el workflow de release compila el paquete con la receta de soso,
+lo cuelga de la release y sube `paquetes/salvi/X.Y.Z/` y el índice a `main`: desde
+ese momento `soso-pkg actualizar` lo instala. No hay que tocar soso.
+
 Para empaquetar a mano, pon la versión en `SALVI_VERSION`
 (`../soso/xtask/src/pkg_pack.rs`) y ejecuta en soso `cargo xtask pkg-pack salvi`:
-compila con `./build.sh soso`, deja el paquete en
-`rootfs/share/paquetes/salvi/<versión>/` y añade su fila a `indice.txt`. Al
-publicar no hay que tocarlo: la versión sale del tag (ver abajo).
+compila con `./build.sh soso`, deja el paquete en `paquetes/salvi/<versión>/` de
+este repositorio y rehace `paquetes/indice.txt`. Una versión ya publicada no se
+puede cambiar: si el contenido difiere, falla y hay que subir la versión.
 
 ## Qué hay
 
@@ -100,15 +107,17 @@ respaldo para recompilar solo lo necesario.
 Para publicar una versión, sube un tag `v*`:
 
 ```sh
-git tag v0.2.0 && git push origin v0.2.0
+git tag v0.3.0 && git push origin v0.3.0
 ```
 
 `.github/workflows/release.yml` compila salvi, pasa las pruebas, clona
 `../soso`, prepara el SDK de sal del commit que fija `config/sal-source.lock`,
-fija `SALVI_VERSION` en ese checkout al del tag, ejecuta
-`cargo xtask pkg-pack salvi` y publica una release con
-`salvi-<versión>-x86_64-linux.tar.gz` y `salvi-<versión>-soso.tar.gz` (el
-paquete que instala `soso-pkg`, con `paquete.txt` y `paquete.pack`).
+fija `SALVI_VERSION` en ese checkout al del tag, trae `paquetes/` de `main`,
+ejecuta `cargo xtask pkg-pack salvi` (que escribe en ese `paquetes/` y rehace
+el índice) y publica una release con `salvi-<versión>-x86_64-linux.tar.gz` y
+`salvi-<versión>-soso.tar.gz` (`paquete.txt` y `paquete.pack`). Después sube
+`paquetes/` a `main` en un commit «Paquete soso <versión>»; las prerreleases
+(`v1.0.0-rc1`) no llegan al catálogo.
 
 Variables de repositorio opcionales (Settings → Variables):
 

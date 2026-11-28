@@ -94,14 +94,24 @@ jobs:
           cd "$soso"
           cargo xtask sal-build --cross-only
 
+      - name: Traer el catálogo publicado
+        run: |
+          # paquetes/ de main: el tag puede ser anterior a la última versión
+          # publicada, y el índice tiene que seguir listándolas todas.
+          git fetch --depth 1 origin main
+          rm -rf paquetes
+          git checkout FETCH_HEAD -- paquetes 2>/dev/null || mkdir -p paquetes
+          git reset -q paquetes 2>/dev/null || true
+
       - name: Compilar el paquete de soso
         run: |
+          # Escribe en ../salvi/paquetes (este checkout) y rehace su índice.
           cd "$(dirname "$GITHUB_WORKSPACE")/soso"
           cargo xtask pkg-pack salvi
 
       - name: Empaquetar el paquete de soso
         run: |
-          base="$(dirname "$GITHUB_WORKSPACE")/soso/rootfs/share/paquetes/salvi"
+          base="$GITHUB_WORKSPACE/paquetes/salvi"
           version=$(ls -1 "$base" | sort -V | tail -n 1)
           if [ "$version" != "${GITHUB_REF_NAME#v}" ]; then
             echo "::error::el paquete generado es $version y el tag $GITHUB_REF_NAME"
@@ -121,3 +131,22 @@ jobs:
           esac
           gh release create "$GITHUB_REF_NAME" salvi-*.tar.gz \
             --title "salvi $GITHUB_REF_NAME" --generate-notes $extra
+
+      - name: Publicar en el catálogo de soso-pkg
+        # soso-pkg lee https://raw.githubusercontent.com/<repo>/main/paquetes
+        # (ORIGEN_SALVI): una versión está disponible en soso cuando llega a main.
+        if: ${{ !contains(github.ref_name, '-') }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git worktree add -B publicar-paquetes /tmp/main FETCH_HEAD
+          rm -rf /tmp/main/paquetes
+          cp -r paquetes /tmp/main/paquetes
+          cd /tmp/main
+          git add paquetes
+          if git diff --cached --quiet; then
+            echo "el catálogo ya tenía salvi ${GITHUB_REF_NAME#v}"
+            exit 0
+          fi
+          git commit -m "Paquete soso ${GITHUB_REF_NAME#v}"
+          git push origin HEAD:main
