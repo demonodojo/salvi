@@ -82,17 +82,12 @@ jobs:
           sed -i "s/^pub const SALVI_VERSION: &str = \"[^\"]*\";/pub const SALVI_VERSION: \\&str = \"$version\";/" "$f"
           grep -qxF "pub const SALVI_VERSION: &str = \"$version\";" "$f"
 
-      - name: Preparar el SDK de Sal
+      - name: Preparar Sal en soso
         run: |
-          soso="$(dirname "$GITHUB_WORKSPACE")/soso"
-          sal="$(dirname "$GITHUB_WORKSPACE")/sal"
-          pin=$(sed -n 's/^base=//p' "$soso/config/sal-source.lock")
-          # El árbol de sal viene del tag de la release; soso fija otro commit
-          # en config/sal-source.lock y el SDK solo se genera con ese.
-          git -C "$sal" fetch --depth 1 origin "$pin"
-          git -C "$sal" checkout --detach "$pin"
-          cd "$soso"
-          cargo xtask sal-build --cross-only
+          # soso compila con la versión publicada de Sal de su config/sal-version
+          # (la baja él mismo); no hace falta ningún checkout de sal.
+          cd "$(dirname "$GITHUB_WORKSPACE")/soso"
+          cargo xtask sal-build
 
       - name: Traer el catálogo publicado
         run: |

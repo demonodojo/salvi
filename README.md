@@ -111,7 +111,8 @@ git tag v0.3.0 && git push origin v0.3.0
 ```
 
 `.github/workflows/release.yml` compila salvi, pasa las pruebas, clona
-`../soso`, prepara el SDK de sal del commit que fija `config/sal-source.lock`,
+`../soso`, prepara Sal con `cargo xtask sal-build` (la versión publicada que
+fija `config/sal-version` de soso),
 fija `SALVI_VERSION` en ese checkout al del tag, trae `paquetes/` de `main`,
 ejecuta `cargo xtask pkg-pack salvi` (que escribe en ese `paquetes/` y rehace
 el índice) y publica una release con `salvi-<versión>-x86_64-linux.tar.gz` y
